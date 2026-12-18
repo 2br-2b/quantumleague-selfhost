@@ -985,9 +985,19 @@ DWORD WINAPI WatchCommands(LPVOID) {
     }
 }
 
+// Melee (and every other ability the player's game predicts) sometimes never happened on the server. The server-side activation,
+// Multicast_ActivateAbility_Implementation (VA 0x1407BD000), skips abilities "already predicted locally": the owner is the pawn
+// (+0x220) of UWorld::GetFirstPlayerController (VA 0x141F91C90). On the match server that controller can be a remote player's,
+// so that player's predicted abilities were dropped. No player is local on the match server: this call site gets a controller with no pawn.
+constexpr uintptr_t kPredictedSkipCall = 0x1407BD120, kGetFirstPlayerController = 0x141F91C90;
+alignas(16) uint8_t g_noLocalController[0x230] = {};
+void* __fastcall HookedFirstPlayerController(void*) { return g_noLocalController; }
+
 void MatchServer() {
     ReadArg(L"-QLLog=", g_serverDir, MAX_PATH);
     if (!g_serverDir[0]) return;
+    if (void* stub = MakeJumpStubNear(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)), reinterpret_cast<void*>(&HookedFirstPlayerController)))
+        RedirectCall(kPredictedSkipCall, kGetFirstPlayerController, stub);
     if (void* stub = MakeJumpStubNear(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)), reinterpret_cast<void*>(&HookedGetTeam)))
         for (uintptr_t site : kGetTeamCalls) RedirectCall(site, kGetTeam, stub);
     if (void* stub = MakeJumpStubNear(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)), reinterpret_cast<void*>(&HookedGetPlace)))
