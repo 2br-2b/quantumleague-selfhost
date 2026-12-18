@@ -985,9 +985,31 @@ DWORD WINAPI WatchCommands(LPVOID) {
     }
 }
 
+// A reload never happened on the server: the player's game sends Server_NotifyLocalReloadEvent, the weapon's tick hands it to the weapon's event
+// handler (vtable +0x8D0, VA 0x140707540), which only alerts whoever stands nearby. Nothing starts the reload itself, so the server's ammo (the count that
+// replicates to everyone) never refilled. After the handler, start it: vtable +0x8A8 (VA 0x1406F0DF0) checks for itself that a reload is possible.
+constexpr uintptr_t kReloadEventSlots[] = { 0x142C85700, 0x142CC7DD8, 0x142CED7B8 };   // one per weapon class
+constexpr uintptr_t kReloadEvent = 0x140707540, kStartReload = 0x1406F0DF0;
+constexpr size_t kStartReloadBeforeEvent = 0x28;   // +0x8A8 sits this far before +0x8D0
+void __fastcall HookedReloadEvent(uintptr_t* weapon, void* event) {
+    reinterpret_cast<void(__fastcall*)(void*, void*)>(kReloadEvent + g_slide)(weapon, event);
+    reinterpret_cast<void(__fastcall*)(void*)>((*reinterpret_cast<uintptr_t**>(weapon))[0x8A8 / 8])(weapon);
+}
+void HookReloadEvents() {
+    for (uintptr_t va : kReloadEventSlots) {
+        auto* slot = reinterpret_cast<uintptr_t*>(va + g_slide);
+        if (*slot != kReloadEvent + g_slide || *reinterpret_cast<uintptr_t*>(va + g_slide - kStartReloadBeforeEvent) != kStartReload + g_slide) { Log("reload slot %p: unexpected - not hooking", (void*)va); continue; }
+        DWORD old; VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &old);
+        *slot = reinterpret_cast<uintptr_t>(&HookedReloadEvent);
+        VirtualProtect(slot, sizeof(*slot), old, &old);
+        Log("reload slot %p: hooked", (void*)va);
+    }
+}
+
 void MatchServer() {
     ReadArg(L"-QLLog=", g_serverDir, MAX_PATH);
     if (!g_serverDir[0]) return;
+    HookReloadEvents();
     if (void* stub = MakeJumpStubNear(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)), reinterpret_cast<void*>(&HookedGetTeam)))
         for (uintptr_t site : kGetTeamCalls) RedirectCall(site, kGetTeam, stub);
     if (void* stub = MakeJumpStubNear(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)), reinterpret_cast<void*>(&HookedGetPlace)))
